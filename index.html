@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moon Tap</title>
+  <style>
+    body { margin: 0; background: #0b1030; }
+    canvas {
+      display: block;
+      margin: 0 auto;
+      width: min(100vw, 66.6vh);
+      height: auto;
+      touch-action: none;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="400" height="600"></canvas>
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    let x = 200;
+    let y = 300;
+    let radius = 38;
+    let score = 0;
+    let timeLeft = 30;
+    let playing = false;
+    let started = false;     // false = start screen
+    let combo = 0;
+    let lastHit = 0;
+    let popups = [];         // floating +1, +2, +3 text
+    let star = null;         // bonus shooting star
+    let bomb = null;         // red moon
+    let newBest = false;
+    let confetti = [];       // falling stars
+    let endedAt = 0;
+    let squish = 0;          // 1 = just tapped, 0 = normal
+    let ripples = [];
+    let highScore = 0;
+    try { highScore = Number(localStorage.getItem("tapHigh")) || 0; } catch (e) {}
+    let audioCtx = null;
+
+    const stars = [];
+    for (let i = 0; i < 60; i++) {
+      stars.push({ x: Math.random() * 400, y: Math.random() * 420, r: Math.random() * 1.2 + 0.4 });
+    }
+
+    function circle(cx, cy, r, color) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+
+    function cloud(cx, cy) {
+      ctx.fillStyle = "rgba(190, 170, 255, 0.14)";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+      ctx.arc(cx + 26, cy - 10, 28, 0, Math.PI * 2);
+      ctx.arc(cx + 56, cy, 20, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function hill(startY, peak1, peak2, color) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(0, startY);
+      ctx.quadraticCurveTo(100, peak1, 200, startY);
+      ctx.quadraticCurveTo(300, peak2, 400, startY - 10);
+      ctx.lineTo(400, 600);
+      ctx.lineTo(0, 600);
+      ctx.fill();
+    }
+
+    function drawBackground() {
+      const sky = ctx.createLinearGradient(0, 0, 0, 600);
+      sky.addColorStop(0, "#0b1030");
+      sky.addColorStop(1, "#3b2070");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, 400, 600);
+
+      for (const s of stars) circle(s.x, s.y, s.r, "rgba(255,255,255,0.7)");
+      cloud(40, 150);
+      cloud(270, 260);
+
+      hill(500, 430, 470, "#2c1a5c");
+      hill(535, 500, 470, "#1d1347");
+      hill(570, 530, 550, "#120c33");
+    }
+
+    function drawMoon() {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(1 + 0.25 * squish, 1 - 0.25 * squish);
+      ctx.shadowColor = "white";
+      ctx.shadowBlur = 25;
+      const moon = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+      moon.addColorStop(0, "#fff6b0");
+      moon.addColorStop(1, "#ffe066");
+      circle(0, 0, radius, moon);
+      ctx.restore();
+    }
+
+    function draw() {
+      drawBackground();
+
+      for (const p of ripples) {
+        ctx.strokeStyle = "rgba(255,255,255," + p.a + ")";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (playing) {
+        drawMoon();
+        if (bomb) drawBomb();
+        if (star) drawStar(star.x, star.y, 20, "#7df9ff");
+      }
+      for (const c of confetti) drawStar(c.x, c.y, c.r, "#ffe066");
+
+      ctx.textAlign = "center";
+      ctx.font = "bold 26px Arial";
+      for (const p of popups) {
+        ctx.fillStyle = "rgba(255,255,255," + p.a + ")";
+        ctx.fillText(p.text, p.x, p.y);
+      }
+
+      ctx.fillStyle = "white";
+      ctx.textAlign = "left";
+      ctx.font = "24px Arial";
+      ctx.fillText("Score: " + score, 12, 32);
+      ctx.font = "18px Arial";
+      ctx.fillText("Best: " + highScore, 12, 58);
+      ctx.textAlign = "right";
+      ctx.font = "24px Arial";
+      ctx.fillText("Time: " + timeLeft, 388, 32);
+
+      if (!started) {
+        ctx.textAlign = "center";
+        ctx.font = "bold 52px Arial";
+        ctx.fillText("Moon Tap", 200, 230);
+        ctx.font = "24px Arial";
+        ctx.fillText("Tap to start", 200, 320);
+        ctx.font = "17px Arial";
+        ctx.fillText("Blue star: +5 seconds", 200, 385);
+        ctx.fillText("Red moon: -3 seconds", 200, 415);
+      } else if (!playing) {
+        ctx.textAlign = "center";
+        ctx.font = "bold 40px Arial";
+        ctx.fillText(newBest ? "New Best!" : "Game Over", 200, 270);
+        ctx.font = "22px Arial";
+        ctx.fillText("Your score: " + score, 200, 320);
+        ctx.fillText("Tap to play again", 200, 360);
+      } else if (combo > 1) {
+        ctx.textAlign = "center";
+        ctx.font = "bold 22px Arial";
+        ctx.fillText("Combo x" + Math.min(combo, 3), 200, 70);
+      }
+    }
+
+    function drawStar(cx, cy, r, color) {
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const ang = i * Math.PI / 5 - Math.PI / 2;
+        const d = i % 2 === 0 ? r : r / 2;
+        ctx.lineTo(cx + Math.cos(ang) * d, cy + Math.sin(ang) * d);
+      }
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+
+    function drawBomb() {
+      circle(bomb.x, bomb.y, 32, "#ff4d5e");
+      ctx.fillStyle = "white";
+      ctx.textAlign = "center";
+      ctx.font = "bold 30px Arial";
+      ctx.fillText("X", bomb.x, bomb.y + 11);
+    }
+
+    // put the red moon away from the yellow moon
+    function makeBomb() {
+      let bx, by;
+      do {
+        bx = 50 + Math.random() * 300;
+        by = 110 + Math.random() * 370;
+      } while (Math.hypot(bx - x, by - y) < 110);
+      bomb = { x: bx, y: by, until: Date.now() + 2500 };
+    }
+
+    function endGame() {
+      timeLeft = 0;
+      playing = false;
+      endedAt = Date.now();
+      if (score > highScore) {
+        highScore = score;
+        newBest = true;
+        try { localStorage.setItem("tapHigh", highScore); } catch (e) {}
+        for (let i = 0; i < 50; i++) {
+          confetti.push({ x: Math.random() * 400, y: -Math.random() * 600,
+                          r: 5 + Math.random() * 8, v: 2 + Math.random() * 3 });
+        }
+      }
+    }
+
+    function beep() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.frequency.value = 500 + Math.random() * 300;
+        gain.gain.value = 0.1;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.08);
+      } catch (e) {}
+    }
+
+    canvas.addEventListener("pointerdown", function (e) {
+      if (!playing) {
+        // small wait, so a late tap does not restart by mistake
+        if (Date.now() - endedAt < 800) return;
+        score = 0;
+        timeLeft = 30;
+        radius = 38;
+        combo = 0;
+        star = null;
+        bomb = null;
+        newBest = false;
+        confetti = [];
+        popups = [];
+        ripples = [];
+        x = 200;
+        y = 300;
+        started = true;
+        playing = true;
+        return;
+      }
+
+      // convert the finger position to canvas size
+      const rect = canvas.getBoundingClientRect();
+      const tapX = (e.clientX - rect.left) * 400 / rect.width;
+      const tapY = (e.clientY - rect.top) * 600 / rect.height;
+
+      if (star && Math.hypot(tapX - star.x, tapY - star.y) < 34) {
+        timeLeft += 5;
+        popups.push({ text: "+5 sec", x: star.x, y: star.y, a: 1 });
+        star = null;
+        beep();
+      } else if (bomb && Math.hypot(tapX - bomb.x, tapY - bomb.y) < 34) {
+        timeLeft -= 3;
+        combo = 0;
+        popups.push({ text: "-3 sec", x: bomb.x, y: bomb.y, a: 1 });
+        bomb = null;
+        if (timeLeft <= 0) endGame();
+      } else if (Math.hypot(tapX - x, tapY - y) < radius + 6) {
+        // hits less than 1 second apart build a combo
+        combo = Date.now() - lastHit < 1000 ? combo + 1 : 1;
+        lastHit = Date.now();
+        const points = Math.min(combo, 3);
+        score += points;
+        beep();
+        popups.push({ text: "+" + points, x: x, y: y - radius, a: 1 });
+        ripples.push({ x: x, y: y, r: radius, a: 1 });
+        if (radius > 18) radius -= 1;
+        x = 50 + Math.random() * 300;
+        y = 110 + Math.random() * 370;
+        squish = 1;
+        bomb = null;
+        if (Math.random() < 0.25) makeBomb();
+      } else {
+        combo = 0;
+      }
+    });
+
+    setInterval(function () {
+      if (!playing) return;
+      timeLeft--;
+      if (timeLeft <= 0) {
+        endGame();
+      } else if (!star && Math.random() < 0.12) {
+        star = { x: -20, y: 120 + Math.random() * 300 };
+      }
+    }, 1000);
+
+    // game loop: runs many times a second, for smooth animation
+    function loop() {
+      squish *= 0.85;
+      for (const p of ripples) {
+        p.r += 3;
+        p.a -= 0.04;
+      }
+      ripples = ripples.filter(function (p) { return p.a > 0; });
+      for (const p of popups) {
+        p.y -= 1.2;
+        p.a -= 0.02;
+      }
+      popups = popups.filter(function (p) { return p.a > 0; });
+      if (playing && star) {
+        star.x += 3;
+        if (star.x > 420) star = null;
+      }
+      if (bomb && Date.now() > bomb.until) bomb = null;
+      if (combo && Date.now() - lastHit > 1000) combo = 0;
+      for (const c of confetti) {
+        c.y += c.v;
+        if (c.y > 610) c.y = -10;
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    loop();
+  </script>
+</body>
+</html>
